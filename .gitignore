@@ -24,12 +24,12 @@ Thumbs.db
 *.cache
 *.ilk
 *.log
-[Bb]in
-[Dd]ebug*/
+/[Bb]in
+/[Dd]ebug*/
 *.lib
 *.sbr
-obj/
-[Rr]elease*/
+/obj/
+/[Rr]elease*/
 _ReSharper*/
 [Tt]est[Rr]esult*
 .vs/
