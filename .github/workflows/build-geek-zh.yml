@@ -28,38 +28,36 @@ jobs:
         run: pip install --upgrade platformio
 
       - name: Build firmware
-        run: pio run --environment Waveshare-ESP32-S3-GEEK
+        run: |
+          pio run --environment Waveshare-ESP32-S3-GEEK
+          # Stash the artifacts now: the buildfs target wipes the build tree.
+          mkdir -p out
+          BUILD=.pio/build/Waveshare-ESP32-S3-GEEK
+          cp $BUILD/firmware.bin $BUILD/firmware.elf $BUILD/bootloader.bin $BUILD/partitions.bin out/
+          echo "--- app size vs partition (0x330000 = 3342336 bytes) ---"
+          stat -c '%s %n' out/firmware.bin
 
       - name: Build LittleFS image
-        run: pio run --environment Waveshare-ESP32-S3-GEEK --target buildfs
-
-      - name: Show build output
         run: |
-          BUILD=.pio/build/Waveshare-ESP32-S3-GEEK
-          ls -lh $BUILD
-          echo "--- app size vs partition (0x330000 = 3342336 bytes) ---"
-          stat -c '%s %n' $BUILD/firmware.bin
+          pio run --environment Waveshare-ESP32-S3-GEEK --target buildfs
+          cp .pio/build/Waveshare-ESP32-S3-GEEK/spiffs.bin out/
 
       - name: Merge single flash image
         run: |
-          BUILD=.pio/build/Waveshare-ESP32-S3-GEEK
           pip install "esptool==4.8.1"
           BOOTAPP=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
           echo "boot_app0.bin: $BOOTAPP"
           python -m esptool --chip esp32s3 merge_bin \
-            -o usbarmyknife-geek-zh-merged.bin \
-            --flash_mode dio --flash_freq 80m --flash_size 16MB \
-            0x0 $BUILD/bootloader.bin \
-            0x8000 $BUILD/partitions.bin \
+            -o out/usbarmyknife-geek-zh-merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 8MB \
+            0x0 out/bootloader.bin \
+            0x8000 out/partitions.bin \
             0xe000 "$BOOTAPP" \
-            0x10000 $BUILD/firmware.bin
-          ls -lh usbarmyknife-geek-zh-merged.bin
+            0x10000 out/firmware.bin
+          ls -lh out/
 
       - uses: actions/upload-artifact@v4
         with:
           name: usbarmyknife-geek-zh
-          path: |
-            usbarmyknife-geek-zh-merged.bin
-            .pio/build/Waveshare-ESP32-S3-GEEK/*.bin
-            .pio/build/Waveshare-ESP32-S3-GEEK/*.elf
+          path: out/
           if-no-files-found: error
