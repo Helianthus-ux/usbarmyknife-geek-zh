@@ -17,6 +17,12 @@
 #elif USE_SD_INTERFACE
     // generic esp32 SD interface
     #include "SD.h"
+    // SDFS sits on top of FatFs: grab the same diskio entry points it uses so the
+    // volume can be rebuilt even when the card already has a partition table.
+    extern "C" {
+        #include "ff.h"
+    }
+    #include "sd_diskio.h"
     using namespace fs;
     #define FILE_INTERFACE SD
 #else
@@ -374,6 +380,44 @@ void HardwareStorage::loop(Preferences &prefs)
 {
 }
 
+#if defined(USE_SD_INTERFACE)
+// SDFS::begin() hands format_if_empty down to FatFs, which only acts on
+// FR_NO_FILESYSTEM (13). A card that still carries a partition table but a
+// damaged FAT therefore fails to mount forever, and the long-press "format"
+// path silently does nothing. Drive the diskio layer directly here - it is the
+// very same entry points SDFS registers, so pins and clock are identical - and
+// rebuild the volume with f_mkfs.
+static bool forceFormatSdCard(uint8_t csPin, uint32_t frequency)
+{
+    uint8_t pdrv = sdcard_init(csPin, &SPI, frequency);
+    if (pdrv == 0xFF)
+    {
+        Debug::Log.info(LOG_MMC, "f_mkfs: diskio init failed");
+        return false;
+    }
+
+    char drv[3] = {(char)('0' + pdrv), ':', 0};
+    bool ok = false;
+    BYTE *work = (BYTE *)malloc(FF_MAX_SS);
+    if (work != nullptr)
+    {
+        const MKFS_PARM opt = {(BYTE)FM_ANY, 0, 0, 0, 0};
+        FRESULT res = f_mkfs(drv, &opt, work, FF_MAX_SS);
+        ok = (res == FR_OK);
+        free(work);
+        Debug::Log.info(LOG_MMC, ok ? "f_mkfs: volume rebuilt" : "f_mkfs: failed");
+    }
+    else
+    {
+        Debug::Log.info(LOG_MMC, "f_mkfs: no work buffer");
+    }
+
+    // Release the drive id so SDFS picks it up again on the next begin().
+    sdcard_uninit(pdrv);
+    return ok;
+}
+#endif
+
 void HardwareStorage::begin(Preferences &prefs)
 {
     this->begin(prefs, false);
@@ -442,17 +486,46 @@ void HardwareStorage::begin(Preferences &prefs, bool format)
     SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
     delay(10);
 
-    // `format` used to be dropped here, which is why the "hold button to format"
-    // path never did anything. Pass it through to the mount call.
+    // Re-arm the slot between attempts. A card that just answered the first
+    // probe at 4 MHz often will not answer again until CS has been cycled.
+    auto resetSdBus = []() {
+        SPI.end();
+        delay(80);
+        pinMode(SD_CS_PIN, OUTPUT);
+        digitalWrite(SD_CS_PIN, HIGH);
+        SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
+        delay(10);
+    };
+
+    // The long-press path now really rebuilds the volume instead of being
+    // handed to SDFS, where it only applies to FR_NO_FILESYSTEM.
+    if (format)
+    {
+        Debug::Log.info(LOG_MMC, "Format requested: rebuilding SD volume");
+        forceFormatSdCard(SD_CS_PIN, 1000000);
+        resetSdBus();
+    }
+
     bool mounted = FILE_INTERFACE.begin(SD_CS_PIN, SPI, 4000000, "/sd", 5, format);
     if (!mounted)
     {
         // Slow retry: some cards only enumerate after a fresh power-on at low clock.
         FILE_INTERFACE.end();
-        SPI.end();
-        delay(80);
-        SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
+        resetSdBus();
         mounted = FILE_INTERFACE.begin(SD_CS_PIN, SPI, 1000000, "/sd", 5, format);
+    }
+
+    if (!mounted)
+    {
+        // Partition table may look valid while the FAT itself is unusable, which
+        // is exactly the case SDFS cannot recover from. Rebuild and mount again.
+        Debug::Log.info(LOG_MMC, "Mount failed, forcing f_mkfs");
+        if (forceFormatSdCard(SD_CS_PIN, 1000000))
+        {
+            FILE_INTERFACE.end();
+            resetSdBus();
+            mounted = FILE_INTERFACE.begin(SD_CS_PIN, SPI, 1000000, "/sd", 5, false);
+        }
     }
 
     if (!mounted)
