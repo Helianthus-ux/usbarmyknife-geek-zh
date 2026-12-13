@@ -1,0 +1,65 @@
+name: Build GEEK Chinese firmware
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # The bundled efont sources are ~91 MB of C, so a cold build is slow.
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build firmware
+        run: pio run --environment Waveshare-ESP32-S3-GEEK
+
+      - name: Build LittleFS image
+        run: pio run --environment Waveshare-ESP32-S3-GEEK --target buildfs
+
+      - name: Show build output
+        run: |
+          BUILD=.pio/build/Waveshare-ESP32-S3-GEEK
+          ls -lh $BUILD
+          echo "--- app size vs partition (0x330000 = 3342336 bytes) ---"
+          stat -c '%s %n' $BUILD/firmware.bin
+
+      - name: Merge single flash image
+        run: |
+          BUILD=.pio/build/Waveshare-ESP32-S3-GEEK
+          pip install "esptool==4.8.1"
+          BOOTAPP=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
+          echo "boot_app0.bin: $BOOTAPP"
+          python -m esptool --chip esp32s3 merge_bin \
+            -o usbarmyknife-geek-zh-merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0 $BUILD/bootloader.bin \
+            0x8000 $BUILD/partitions.bin \
+            0xe000 "$BOOTAPP" \
+            0x10000 $BUILD/firmware.bin
+          ls -lh usbarmyknife-geek-zh-merged.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usbarmyknife-geek-zh
+          path: |
+            usbarmyknife-geek-zh-merged.bin
+            .pio/build/Waveshare-ESP32-S3-GEEK/*.bin
+            .pio/build/Waveshare-ESP32-S3-GEEK/*.elf
+          if-no-files-found: error
