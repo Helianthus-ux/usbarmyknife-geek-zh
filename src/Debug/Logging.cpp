@@ -5,7 +5,9 @@
 static std::vector<std::string> logMsg;
 
 #define LOG_DELAY_UNTIL_DEBUGGER                    "loggerdelay"
-#define LOG_DELAY_UNTIL_DEBUGGER_DEFAULT            true
+// Log unconditionally. The old default only emitted lines once an Agent client
+// attached, which makes field diagnostics over the CDC serial port impossible.
+#define LOG_DELAY_UNTIL_DEBUGGER_DEFAULT            false
 
 static bool loggerDelayUntilDebuggerConnected = LOG_DELAY_UNTIL_DEBUGGER_DEFAULT;
 static bool writtenPendingEntries = false;

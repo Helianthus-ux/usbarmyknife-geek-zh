@@ -431,10 +431,31 @@ void HardwareStorage::begin(Preferences &prefs, bool format)
         running = true;
     }
 #elif defined(USE_SD_INTERFACE)
+    // Release the peripheral before remapping it onto the card slot. SPIClass::begin()
+    // is a no-op once the bus is already running, so any earlier init that started it
+    // with board-default pins would otherwise leave the slot wired to the wrong GPIOs
+    // and the card would never answer.
+    SPI.end();
+    pinMode(SD_CS_PIN, OUTPUT);
+    digitalWrite(SD_CS_PIN, HIGH);
     pinMode(SD_MISO_PIN, INPUT_PULLUP);
     SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
+    delay(10);
 
-    if (!FILE_INTERFACE.begin(SD_CS_PIN))
+    // `format` used to be dropped here, which is why the "hold button to format"
+    // path never did anything. Pass it through to the mount call.
+    bool mounted = FILE_INTERFACE.begin(SD_CS_PIN, SPI, 4000000, "/sd", 5, format);
+    if (!mounted)
+    {
+        // Slow retry: some cards only enumerate after a fresh power-on at low clock.
+        FILE_INTERFACE.end();
+        SPI.end();
+        delay(80);
+        SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
+        mounted = FILE_INTERFACE.begin(SD_CS_PIN, SPI, 1000000, "/sd", 5, format);
+    }
+
+    if (!mounted)
     {
         Debug::Log.info(LOG_MMC, "FILE_INTERFACE could not be started");
     }
