@@ -100,3 +100,28 @@ esptool --chip esp32s3 -p COMx -b 921600 write_flash 0x670000 spiffs.bin
 app 分区只有 3.19 MB。加上 318 KB 中文字库后如果超了，编译会在 `pio run` 末尾报
 `region 'iram0_0_seg' overflowed` 或 `text section exceeds available space`。解决办法是在
 `platformio.ini` 里换成 app 段更大的分区表（自定义 csv，把 spiffs 从 1.5 MB 缩到 1 MB）。
+
+## SD 卡无法识别（已修复）
+
+现象：插卡后屏幕显示「错误: 未找到 SD 卡」，长按按键格式化也没有任何反应。
+
+排查过程：先写了一个独立的诊断固件（仓库 `Helianthus-ux/geek-sd-diag`），单独复刻
+USBArmyKnife 的初始化调用（只 `pinMode(MISO, INPUT_PULLUP)` → `SPI.begin(36,37,35,34)` →
+`SD.begin(34)`）并做 400 kHz–20 MHz 的频率扫描。结果是**卡本身、引脚、频率全部正常**，
+16 GB SDHC 在 20 MHz 下也能挂载 —— 说明问题出在 USBArmyKnife 这一侧的初始化状态。
+
+根因与修复（`src/Devices/Storage/HardwareStorage.cpp` 的 `USE_SD_INTERFACE` 分支）：
+
+1. **SPI 总线没有先释放**。`SPIClass::begin(sck, miso, mosi, ss)` 在总线已经启动时会直接
+   返回，引脚映射被静默忽略。加了 `SPI.end()` 后再 `SPI.begin()`，确保 36/37/35/34 真正生效。
+2. **CS 未预先拉高**。初始化前显式 `pinMode(SD_CS_PIN, OUTPUT)` + `digitalWrite(HIGH)`，
+   避免卡在选中状态下收到杂波。
+3. **`format` 参数被丢掉**。原代码 `FILE_INTERFACE.begin(SD_CS_PIN)` 没有把函数的
+   `bool format` 传下去，所以「长按格式化」永远是空操作。现在传给了 `format_if_empty`。
+4. **增加 1 MHz 重试**。首次失败后 `SD.end()` + `SPI.end()`，延时 80 ms 再用 1 MHz 挂载一次。
+
+另外把 `src/Debug/Logging.cpp` 的 `LOG_DELAY_UNTIL_DEBUGGER_DEFAULT` 改成 `false`，
+日志不再等到 Agent 连上才输出，直接走 USB CDC，方便串口抓取。
+
+注意：`format_if_empty` 只在卡没有可用分区表时才格式化。要让一张已有分区但文件系统损坏的卡
+重新格式化，需要显式调用 `f_mkfs`，目前没有做。
